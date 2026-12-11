@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# claude-trust <folder>...: marks folders trusted in ~/.claude.json (a trusted folder covers every folder under it)
-# and skips the once-per-machine first-run screens, so a scheduled run never stops on a dialog nobody can answer.
+# claude-trust <folder>...: marks folders trusted in ~/.claude.json and skips the first-run screens, so a scheduled
+# run never stops on a dialog. Plain folders inherit a parent's trust; a git repo needs its own (its worktrees share it).
 import json, os, sys
 
 if len(sys.argv) < 2:
-    sys.exit("usage: claude-trust <folder>... (trust the parent of your scheduled clones and their worktrees)")
+    sys.exit("usage: claude-trust <folder>... (give each scheduled clone; its worktrees share its trust)")
 config_path = os.path.expanduser("~/.claude.json")
 config = json.load(open(config_path)) if os.path.exists(config_path) else {}
 config["hasCompletedOnboarding"] = True

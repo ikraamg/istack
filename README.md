@@ -18,7 +18,7 @@ Start with [`PROMPT.md`](PROMPT.md): paste it into Claude Code on a new machine 
 | `bin/herdr-handoff` | Moves work out of a scheduled pane into a workspace of its own, so the job's next run cannot reset it. |
 | `bin/herdr-runs` | One table: last run of every job, what the audit found late, follow-ups still to fire. |
 | `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. |
-| `bin/claude-trust` | Trusts a folder and everything under it in Claude, and skips the first-run screens, so unattended runs never stop on a dialog. |
+| `bin/claude-trust` | Trusts folders in Claude and skips the first-run screens, so unattended runs never stop on a dialog. |
 | `bin/istack-pull` | Hourly `git pull` of this repo, so every machine runs the same scripts. |
 | `claude/` | Hooks (one notices when you type into a scheduled pane; one stops an unattended run from merging, force-pushing, pushing to the default branch or posting to GitHub until you do), the `herdr`, `followup` and `herdr-workers` skills, and the `CLAUDE.md` lines that make sessions readable from a phone. |
 | `macos/`, `linux/` | Scheduling: launchd on macOS, systemd user timers on Linux. Both tested end to end. |
@@ -65,7 +65,8 @@ Each cost us hours or days before it became a line of code. The comments in `bin
 - A new machine or checkout stops on Claude's first-run screens (security notes, folder trust, the
   bypass-permissions warning). The runner logs `blocked at start` and saves the screen to
   `<job>.blocked-screen.txt`, or logs `no-transcript` when the pane looked idle but Claude never ran.
-  `claude-trust <folder>` prevents all three; trusting a folder covers every folder under it.
+  `claude-trust <clone>` prevents all three. A plain folder inherits a trusted parent's trust, but a git
+  repo needs its own entry; its worktrees share it.
 - Without `herdr integration install claude`, Herdr never learns the pane's session, so there is no
   transcript and no report (`no-transcript`).
 - A turn can end while a background task it started is still running. The runner reads the transcript and

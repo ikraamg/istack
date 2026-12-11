@@ -27,8 +27,8 @@ table. `herdr-followup` and `herdr-run-skill-audit` are macOS only (launchd); th
     systemctl --user enable --now herdr.service istack-job-daily-check.timer
     systemctl --user list-timers
 
-Then `claude-trust ~/src` (the folder holding your scheduled clones): it trusts it and everything under it
-and skips Claude's first-run screens (theme, security notes, trust, the bypass-permissions warning), which
+Then `claude-trust ~/src/<repo>-scheduled` for each scheduled clone (a git repo needs its own trust; its
+worktrees share it). It also skips Claude's first-run screens (theme, security notes, trust, the bypass-permissions warning), which
 a scheduled run cannot answer.
 
 ## What each piece needs

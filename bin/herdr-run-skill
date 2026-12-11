@@ -205,9 +205,12 @@ done
 # A blocked run stops the wait so the notify below says so; gtimeout covers a socket that never answers.
 # Keys typed before Claude's input box is ready are dropped (agent_prompt_stalled, box still empty): type again.
 kill "$start_watchdog" 2>/dev/null || true
+# Kept so a failed run can be run again: a follow-up's plist is deleted when it fires.
+printf '%s\n' "$prompt" >"$state_dir/$job.prompt"
 for prompt_attempt in 1 2 3; do
-  gtimeout $((timeout_minutes * 60 + 120)) herdr agent prompt "$job" "$prompt" --wait --until idle --until done --until blocked --timeout $((timeout_minutes * 60000)) >"$state_dir/$job.last.json" || true
-  [ "$(jq -r '.error.code // empty' "$state_dir/$job.last.json" 2>/dev/null)" = agent_prompt_stalled ] || break
+  gtimeout $((timeout_minutes * 60 + 120)) herdr agent prompt "$job" "$prompt" --wait --until idle --until done --until blocked --timeout $((timeout_minutes * 60000)) >"$state_dir/$job.last.json" 2>"$state_dir/$job.last.err" || true
+  # herdr prints errors on stderr; reading only stdout logged five dropped prompts as done (11-30, 12-10).
+  [ "$(cat "$state_dir/$job.last.json" "$state_dir/$job.last.err" | jq -r '.error.code // empty' 2>/dev/null)" = agent_prompt_stalled ] || break
   herdr agent read "$job" 2>/dev/null | grep -qF -- "${prompt:0:20}" && break
   echo "prompt dropped in $workspace_id (try $prompt_attempt), typing it again" >&2
   sleep 3
@@ -248,7 +251,7 @@ limit_reset_epoch() {
 }
 status=$(herdr agent get "$job" 2>/dev/null | jq -r .result.agent.agent_status || echo "gone")
 # Every prompt dropped leaves an idle pane that would read as a finished run.
-if [ "$status" = idle ] && [ "$(jq -r '.error.code // empty' "$state_dir/$job.last.json" 2>/dev/null)" = agent_prompt_stalled ]; then status=stalled; fi
+if [ "$status" = idle ] && [ "$(cat "$state_dir/$job.last.json" "$state_dir/$job.last.err" | jq -r '.error.code // empty' 2>/dev/null)" = agent_prompt_stalled ]; then status=stalled; fi
 while { turn_unsettled || [ "$status" = working ]; } && [ "$SECONDS" -lt $((timeout_minutes * 60)) ]; do
   case "$status" in idle|done|working) ;; *) break ;; esac
   usage_limit_line >/dev/null && break
