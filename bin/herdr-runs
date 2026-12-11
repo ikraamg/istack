@@ -10,7 +10,7 @@ peer=${ISTACK_PEER:-}
 
 # $1 is a history.log; $2 its reports directory, empty when the reports are on another machine.
 print_runs() {
-  printf '%-26s %-20s %-8s %s\n' JOB "LAST RUN (UTC)" STATUS "DETAIL / REPORT"
+  printf '%-26s %-20s %-8s %-10s %s\n' JOB "LAST RUN (UTC)" STATUS "TOKENS 14D" "DETAIL / REPORT"
   awk -v since="$since" '$1 >= since {print $2}' "$1" | sort -u | while read -r job; do
     line=$(awk -v job="$job" '$2 == job' "$1" | tail -1)
     read -r stamp _ status detail <<<"$line"
@@ -18,7 +18,9 @@ print_runs() {
     case "$status" in
       done|idle) [ -n "$report" ] && detail=${report#"$HOME"/} ;;
     esac
-    printf '%-26s %-20s %-8s %s\n' "$job" "${stamp%Z}" "$status" "$detail"
+    # tokens= is weighted by price (herdr-run-skill); runs from before 12-11 have none.
+    tokens=$(awk -v since="$since" -v job="$job" '$1 >= since && $2 == job && match($0, /tokens=[0-9]+/) {sum += substr($0, RSTART + 7, RLENGTH - 7)} END {printf (sum ? "%.1fM" : "-"), sum / 1e6}' "$1")
+    printf '%-26s %-20s %-8s %-10s %s\n' "$job" "${stamp%Z}" "$status" "$tokens" "$(sed 's/ tokens=[0-9]*//' <<<"$detail")"
   done
 }
 

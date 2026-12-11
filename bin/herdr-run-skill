@@ -292,9 +292,12 @@ if [ "$status" = limit ]; then
   limit_reset_epoch "$limit_line" >"$limit_until_file"
 fi
 
+# Tokens weighted by price (a cache read costs a tenth), subagents included; herdr-runs sums them per job.
+tokens=$(cat "$transcript" "${transcript%.jsonl}"/subagents/*.jsonl 2>/dev/null | jq -n '[inputs | select(.type=="assistant" and .message.usage != null) | {id: .message.id, u: .message.usage}] | unique_by(.id) | map(.u.input_tokens + (.u.cache_creation_input_tokens // 0) + .u.output_tokens + ((.u.cache_read_input_tokens // 0) / 10)) | add // 0 | floor' 2>/dev/null || echo 0)
+
 # idle and done both mean the turn finished; blocked means it is waiting on you.
 case "$status" in idle|done) sound=done ;; *) sound=request ;; esac
 notify "$job: $status" "workspace $workspace_id in Herdr; report in ${report#"$HOME"/}" "$sound"
-log "$status" "$workspace_id${limit_line:+ resets ${limit_line##*resets }}"
+log "$status" "$workspace_id tokens=$tokens${limit_line:+ resets ${limit_line##*resets }}"
 exit
 }
