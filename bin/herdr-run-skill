@@ -139,6 +139,8 @@ for record in "$state_dir"/parallel/*; do
   removed=$(gtimeout 60 git -C "$worktree" worktree remove "$worktree" 2>&1) || log kept "$worktree: $(tail -1 <<<"$removed")"
 done
 
+# A clone whose remote was added by hand has no origin/HEAD; knowledge-refresh-check failed here 12-11.
+git -C "$checkout" rev-parse --verify -q origin/HEAD >/dev/null || gtimeout 60 git -C "$checkout" remote set-head origin --auto >/dev/null
 default_branch=$(git -C "$checkout" rev-parse --abbrev-ref origin/HEAD | cut -d/ -f2-)
 # Another run may be fetching in the same repository; a fetch that loses the ref lock is not worth failing for.
 gtimeout 600 git -C "$checkout" fetch --quiet origin || true
