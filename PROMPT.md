@@ -15,7 +15,9 @@ hands (a password, a system dialog, my phone) and say exactly what to click.
    needs both. Prove it: `tailscale status` lists this machine, and `tailscale ssh` or plain `ssh` reaches my
    other machine by its MagicDNS name. Add a short `Host` alias in `~/.ssh/config` for each other machine.
 3. **Herdr.** Install it (`brew install herdr` or `curl -fsSL https://herdr.dev/install.sh | sh`). Read
-   `herdr --skill`. Prove it: `herdr workspace list` answers JSON while Herdr runs.
+   `herdr --skill`. Run `herdr integration install claude`: without it Herdr never learns a pane's Claude
+   session, and every scheduled run ends `no-transcript` with no report. Prove it: `herdr workspace list`
+   answers JSON while Herdr runs. Linux has no app to keep Herdr running: use `linux/systemd/herdr.service`.
 4. **Collie.** Follow Collie's own guide (github.com/AltanS/collie, `docs/five-minute-install.md`): install,
    `collie start`, publish with `tailscale serve` (never `tailscale funnel`), `collie hooks install`,
    `collie push-keys`. Then `collie qr` and walk me through adding it to my phone's home screen and
@@ -31,8 +33,9 @@ hands (a password, a system dialog, my phone) and say exactly what to click.
    `loginctl enable-linger`. Tell me the macOS 49-day uptime bug in README and when the next reboot is due.
 8. **A scheduled checkout (lead only).** Ask me which repo the jobs work in, and clone it again to a path
    only the scheduler uses (for example `~/src/<repo>-scheduled`). Never point a job at a checkout I work in:
-   every run resets it hard. Then run `claude` once in that clone and answer "Yes, I trust this folder":
-   a scheduled run cannot answer that dialog and stops `blocked at start`.
+   every run resets it hard. Then run `claude --dangerously-skip-permissions` once in that clone and get past
+   every first-run screen: security notes (Enter), "trust this folder" (Yes), the bypass-permissions warning
+   (Yes, I accept). A scheduled run cannot answer them and ends `blocked at start` or `no-transcript`.
 9. **Prove the loop (lead only).** Book a follow-up five minutes out:
    `herdr-followup istack-smoke "<now + 5 min>" "Say hello, then run herdr-handoff --brief-checked \"Write the date to /tmp/istack-handoff\"" <checkout> 10`.
    Watch it start in Herdr and in Collie, then check `herdr-runs`, the report in

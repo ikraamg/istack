@@ -44,7 +44,7 @@ trap 'log failed "$BASH_COMMAND"; notify "$job failed" "$BASH_COMMAND; see $job.
 # The weekly limit once left ~82 runs each waiting out its timeout; start none until the reset.
 limit_until_file="$state_dir/limit-until"
 if [ "$(cat "$limit_until_file" 2>/dev/null)" -gt "$(date +%s)" ] 2>/dev/null; then
-  limit_until=$(date -u -r "$(cat "$limit_until_file")" +%FT%TZ)
+  limit_until=$(gdate -u -d "@$(cat "$limit_until_file")" +%FT%TZ)
   log skipped "usage limit until $limit_until"
   [ "$limit_until_file" -nt "$state_dir/limit-notified" ] && { notify "scheduled runs paused" "Claude usage limit until $limit_until"; touch "$state_dir/limit-notified"; }
   exit 0
@@ -259,6 +259,8 @@ case "$status" in idle|done) ! turn_unsettled || status=unfinished ;; esac
 limit_line=$(usage_limit_line) && status=limit
 # Herdr says idle for a finished pane someone has seen; history keeps idle for "no run, queue empty".
 [ "$status" = idle ] && status=done
+# A first-run screen (security notes, folder trust) leaves an idle pane and no transcript; that is not a finished run.
+[ "$status" != done ] || [ -f "$transcript" ] || status=no-transcript
 
 # The pane closes on the next run, so keep the report: the assistant text after its last tool
 # call, from Claude's own transcript of the session, bounded to the first prompt in case someone

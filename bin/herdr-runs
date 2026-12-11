@@ -5,7 +5,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 state_dir="$HOME/.local/state/herdr-run-skill"
-since=$(date -u -v-14d +%FT%TZ)
+since=$(gdate -u -d '-14 days' +%FT%TZ)
 peer=${ISTACK_PEER:-}
 
 # $1 is a history.log; $2 its reports directory, empty when the reports are on another machine.
@@ -24,8 +24,8 @@ print_runs() {
 
 # The audit rewrites its file every hour; an old file means the audit itself stopped, not that all is well.
 print_audit() {
-  if [ ! -e "$1" ] || [ $(( $(date +%s) - $(stat -f %m "$1") )) -gt 7200 ]; then
-    echo "AUDIT NOT RUNNING: last result $([ -e "$1" ] && date -r "$1" '+%F %H:%M' || echo never); see audit.launchd.log"
+  if [ ! -e "$1" ] || [ $(( $(date +%s) - $(gdate -r "$1" +%s) )) -gt 7200 ]; then
+    echo "AUDIT NOT RUNNING: last result $([ -e "$1" ] && gdate -r "$1" '+%F %H:%M' || echo never); see audit.launchd.log"
   elif [ -s "$1" ]; then
     echo "audit (hourly) found stale:"; sed 's/^/  /' "$1"
   else

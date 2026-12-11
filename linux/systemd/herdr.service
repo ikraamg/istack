@@ -1,0 +1,14 @@
+# Runs the Herdr server with no terminal attached, so scheduled runs have panes to open.
+[Unit]
+Description=Herdr headless server
+
+[Service]
+# Panes inherit this PATH; systemd's default leaves out ~/.local/bin, where claude installs.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# CLAUDE_CODE_OAUTH_TOKEN=... from `claude setup-token` (chmod 600): every pane, handoffs included, is logged in.
+EnvironmentFile=-%h/.config/istack/claude.env
+ExecStart=%h/.local/bin/herdr server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

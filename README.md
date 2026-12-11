@@ -20,7 +20,7 @@ Start with [`PROMPT.md`](PROMPT.md): paste it into Claude Code on a new machine 
 | `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. |
 | `bin/istack-pull` | Hourly `git pull` of this repo, so every machine runs the same scripts. |
 | `claude/` | A hook that notices when you type into a scheduled pane, and the `CLAUDE.md` lines that make sessions readable from a phone. |
-| `macos/`, `linux/` | Scheduling: launchd on macOS (tested), systemd user timers on Linux (notes, untested). |
+| `macos/`, `linux/` | Scheduling: launchd on macOS, systemd user timers on Linux. Both tested end to end. |
 
 ## How a day works
 
@@ -61,8 +61,12 @@ Each cost us hours or days before it became a line of code. The comments in `bin
 - Two jobs in one checkout fight over git's lock. The runner keeps a lock per checkout and sends the second job
   to its own worktree.
 - A scheduled run resets its checkout hard. Never point a job at a clone you work in.
-- A new checkout stops on Claude's "trust this folder?" dialog. The runner saves the screen to
-  `<job>.blocked-screen.txt` and logs `blocked at start`; open `claude` there once and accept it.
+- A new machine or checkout stops on Claude's first-run screens (security notes, folder trust, the
+  bypass-permissions warning). The runner logs `blocked at start` and saves the screen to
+  `<job>.blocked-screen.txt`, or logs `no-transcript` when the pane looked idle but Claude never ran.
+  Run `claude --dangerously-skip-permissions` in the checkout once by hand.
+- Without `herdr integration install claude`, Herdr never learns the pane's session, so there is no
+  transcript and no report (`no-transcript`).
 - A turn can end while a background task it started is still running. The runner reads the transcript and
   waits for the result, or logs `unfinished`.
 - When the Claude usage limit hits, every later run would wait out its timeout. The runner reads the reset time
