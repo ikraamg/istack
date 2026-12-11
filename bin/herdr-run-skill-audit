@@ -38,6 +38,8 @@ for plist in "$HOME"/Library/LaunchAgents/local.istack.followup.*.plist; do
 done
 
 printf '%s\n' "${stale[@]+"${stale[@]}"}" | sed '/^$/d' >"$HOME/.local/state/herdr-run-skill/audit.stale"
+# A dead or offline machine cannot say so itself: an outside monitor alerts when these hourly pings stop.
+url=$(cat "$HOME/.config/herdr-run-skill/heartbeat-url" 2>/dev/null) && { curl -fsS -m 10 --retry 3 -o /dev/null "$url" || echo "$(date -u +%FT%TZ) audit warning heartbeat ping failed" >>"$HOME/.local/state/herdr-run-skill/history.log"; }
 [ ${#stale[@]} -eq 0 ] && exit 0
 body=$(printf '%s\n' "${stale[@]}")
 herdr notification show "scheduled runs stale: ${#stale[@]}" --body "$body" --sound request >/dev/null 2>&1 || true

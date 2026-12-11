@@ -16,11 +16,12 @@ Start with [`PROMPT.md`](PROMPT.md): paste it into Claude Code on a new machine 
 | `bin/herdr-run-skill` | Runs one Claude prompt unattended in its own Herdr workspace, saves the final message as a report and logs how it ended. |
 | `bin/herdr-followup` | Books a one-off run for a later date through the same runner ("check this on Friday"). |
 | `bin/herdr-handoff` | Moves work out of a scheduled pane into a workspace of its own, so the job's next run cannot reset it. |
-| `bin/herdr-runs` | One table: last run of every job, what the audit found late, follow-ups still to fire. |
-| `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. |
+| `bin/herdr-runs` | One table: last run of every job, its tokens over 14 days, what the audit found late, follow-ups still to fire. |
+| `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. It also pings a heartbeat URL, so an outside monitor notices when the machine itself is off or offline. |
 | `bin/claude-trust` | Trusts folders in Claude and skips the first-run screens, so unattended runs never stop on a dialog. |
 | `bin/istack-pull` | Hourly `git pull` of this repo, so every machine runs the same scripts. |
 | `claude/` | Hooks (one notices when you type into a scheduled pane; one stops an unattended run from merging, force-pushing, pushing to the default branch or posting to GitHub until you do), the `herdr`, `followup` and `herdr-workers` skills, and the `CLAUDE.md` lines that make sessions readable from a phone. |
+| `collie/scheduled-runs/` | A Collie trick: the runs table and a "runs ok" chip on your phone. |
 | `macos/`, `linux/` | Scheduling: launchd on macOS, systemd user timers on Linux. Both tested end to end. |
 
 ## How a day works
@@ -76,6 +77,31 @@ Each cost us hours or days before it became a line of code. The comments in `bin
 - Keys typed before Claude's input box is ready are lost. The runner checks and types the prompt again.
 - Herdr agent names are `[a-z][a-z0-9_-]{0,31}`; a longer name fails only when the job fires.
 - A stale `index.lock` from a crashed git blocks every run. The runner removes one over an hour old.
+
+## Heartbeat
+
+The audit cannot report that its own machine is down. Put a ping URL in
+`~/.config/herdr-run-skill/heartbeat-url` (one line, outside any repo) and the audit calls it every hour.
+Any monitor that alerts when pings stop works:
+
+- [healthchecks.io](https://healthchecks.io): free for 20 checks. Make a check with a 1 hour period and 30
+  minutes grace, and paste its `https://hc-ping.com/<uuid>` URL.
+- Sentry Crons: every Sentry plan includes one cron monitor. The URL is
+  `https://<org ingest host>/api/<project id>/cron/<monitor slug>/<public key>/?status=ok`; the first
+  `POST` with `{"status":"ok","monitor_config":{"schedule":{"type":"crontab","value":"45 * * * *"},"checkin_margin":20}}`
+  creates the monitor. A missed check-in opens a high-priority issue, which Sentry emails by default.
+
+Prove it once: change the schedule to every minute, wait three minutes for the alert, then change it back.
+
+## On your phone
+
+`collie/scheduled-runs/` is a Collie trick. Collie writes its own helper, so make the folder with Collie
+and copy ours over it:
+
+    collie trick init scheduled-runs && cp collie/scheduled-runs/* scheduled-runs/ && rm scheduled-runs/config.toml
+    collie trick propose scheduled-runs        # a card on your phone; it runs only after your yes
+
+Tricks are off on a new machine: `collie tricks on` first.
 
 ## Things to know that no script fixes
 

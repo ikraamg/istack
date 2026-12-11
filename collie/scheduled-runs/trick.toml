@@ -1,0 +1,10 @@
+# Collie trick "scheduled-runs". Check it with: collie trick check --run <this folder>
+id = "scheduled-runs"
+name = "Scheduled runs"
+description = "How each scheduled Claude run ended in 14 days, its tokens, and what the hourly audit found late."
+run = "program.ts"
+every = "10m"
+watch = ["~/.local/state/herdr-run-skill/history.log"]
+icon = "clock"
+places = ["status", "dashboard", "session"]
+contract = 1
