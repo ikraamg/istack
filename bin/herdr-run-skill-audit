@@ -1,0 +1,45 @@
+#!/bin/bash
+# Notifies when a scheduled skill run has not finished inside its expected gap. A run that never
+# started (machine asleep, launchd missed the window) leaves no line anywhere, so nothing else can.
+# A job that has never finished is judged from when its plist was installed instead.
+set -euo pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
+history="$HOME/.local/state/herdr-run-skill/history.log"
+now=$(date +%s)
+stale=()
+
+for plist in "$HOME"/Library/LaunchAgents/local.istack.job.*.plist; do
+  [ -e "$plist" ] || continue
+  job=$(basename "$plist" .plist); job=${job#local.istack.job.}
+  [[ $job =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || stale+=("$job: herdr will refuse this name when it fires (a letter first, 32 characters at most)")
+  # Monthly, weekly, daily, or hourly (a plist with only a Minute): an hourly job once stalled 8.6 h under the daily threshold.
+  if plutil -extract StartCalendarInterval.Day raw "$plist" >/dev/null 2>&1; then max_hours=$((32 * 24))
+  elif plutil -extract StartCalendarInterval.Weekday raw "$plist" >/dev/null 2>&1; then max_hours=$((8 * 24))
+  elif plutil -extract StartCalendarInterval.Hour raw "$plist" >/dev/null 2>&1 || plutil -extract StartCalendarInterval.0.Hour raw "$plist" >/dev/null 2>&1; then max_hours=26
+  else max_hours=3; fi
+  # "quiet" is a job's own check finding nothing to do, and a usage-limit skip is a known pause; both count as finished.
+  last=$(grep -E "^[^ ]+ $job (done|idle|quiet|skipped usage limit) " "$history" 2>/dev/null | tail -1 | cut -d' ' -f1 || true)
+  if [ -n "$last" ]; then since=$(TZ=UTC date -j -f %FT%TZ "$last" +%s); else since=$(stat -f %m "$plist"); fi
+  hours=$(( (now - since) / 3600 ))
+  [ "$hours" -gt "$max_hours" ] && stale+=("$job ${last:+last finished }${last:-never finished, installed} ${hours}h ago")
+done
+
+# herdr-followup removes its plist the moment it fires, so one still here two hours later never ran.
+for plist in "$HOME"/Library/LaunchAgents/local.istack.followup.*.plist; do
+  [ -e "$plist" ] || continue
+  job=$(basename "$plist" .plist); job=${job#local.istack.followup.}
+  [[ $job =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || stale+=("$job: herdr will refuse this name when it fires (a letter first, 32 characters at most)")
+  # Counted from the end, so a launcher put in front of the arguments cannot shift them.
+  when=$(plutil -extract ProgramArguments json -o - "$plist" | jq -r '.[-4]')
+  due=$(date -j -f '%Y-%m-%d %H:%M' "$when" +%s)
+  [ $((now - due)) -gt 7200 ] && stale+=("follow-up $job due $when never fired")
+  launchctl print "gui/$(id -u)/local.istack.followup.$job" >/dev/null 2>&1 || stale+=("follow-up $job is not loaded in launchd, so it will never fire")
+done
+
+printf '%s\n' "${stale[@]+"${stale[@]}"}" | sed '/^$/d' >"$HOME/.local/state/herdr-run-skill/audit.stale"
+[ ${#stale[@]} -eq 0 ] && exit 0
+body=$(printf '%s\n' "${stale[@]}")
+herdr notification show "scheduled runs stale: ${#stale[@]}" --body "$body" --sound request >/dev/null 2>&1 || true
+osascript -e "display notification \"${body//\"/}\" with title \"scheduled runs stale: ${#stale[@]}\"" >/dev/null 2>&1 || true
+printf '%s\n' "${stale[@]}"

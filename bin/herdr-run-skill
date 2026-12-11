@@ -1,0 +1,293 @@
+#!/bin/bash
+# Runs one Claude Code skill unattended inside its own Herdr workspace, so a scheduled run
+# is a pane you can attach to and steer, not a log file.
+#
+#   herdr-run-skill <job-name> <checkout> <prompt> [timeout-minutes]
+#
+# The job name becomes the live Herdr agent name (lowercase, [a-z0-9_-]). The checkout is
+# reset hard to the remote default branch before every run, so it must be a clone the scheduler owns
+# (never the one you work in); a branch left checked out there is detached, uncommitted
+# work makes the run refuse. When another run or an open workspace holds the checkout, the run
+# gets a worktree of its own off the default branch, removed once its workspace is closed.
+#
+# The pane is started by the Herdr server and inherits none of this script's environment; name
+# the variables Claude needs in HERDR_RUN_SKILL_ENV (space-separated) to pass them through.
+# HERDR_RUN_SKILL_CLAUDE_ARGS (space-separated) adds arguments to claude, such as a sandbox --settings file.
+# HERDR_RUN_SKILL_PERMISSION_MODE replaces --dangerously-skip-permissions (dontAsk: only allowed tools run, subagents too).
+# HERDR_RUN_SKILL_LINK (space-separated) names gitignored paths (keys, .env) a parallel worktree links from the checkout.
+set -euo pipefail
+
+# Bash runs a script a command at a time from disk; the braces make it parse the whole body
+# first, so editing this file mid-run cannot derail the run that is already going.
+{
+job=$1
+checkout=$2
+prompt=$3
+timeout_minutes=${4:-90}
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
+state_dir="$HOME/.local/state/herdr-run-skill"
+mkdir -p "$state_dir"
+previous_workspace_file="$state_dir/$job.workspace"
+
+log() { echo "$(date -u +%FT%TZ) $job $*" >>"$state_dir/history.log"; }
+# Herdr's overlay is gone once the pane closes; Notification Center keeps it until it is read.
+notify() { herdr notification show "$1" --body "$2" --sound "${3:-request}" >/dev/null 2>&1 || true; osascript -e "display notification \"$2\" with title \"$1\"" >/dev/null 2>&1 || true; }
+# Any unexpected failure still leaves a line here; a silent exit is how three days went missing.
+# No line number: inside this brace group, bash 3.2 reports the closing brace's line for every failure.
+trap 'log failed "$BASH_COMMAND"; notify "$job failed" "$BASH_COMMAND; see $job.launchd.log"' ERR
+
+# herdr refuses an agent name over 32 characters or not starting with a letter, but only once the pane is open.
+[[ $job =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { log refused "job name herdr refuses: a letter first, 32 characters at most"; notify "$job refused" "job name herdr refuses: a letter first, 32 characters at most"; exit 1; }
+
+# The weekly limit once left ~82 runs each waiting out its timeout; start none until the reset.
+limit_until_file="$state_dir/limit-until"
+if [ "$(cat "$limit_until_file" 2>/dev/null)" -gt "$(date +%s)" ] 2>/dev/null; then
+  limit_until=$(date -u -r "$(cat "$limit_until_file")" +%FT%TZ)
+  log skipped "usage limit until $limit_until"
+  [ "$limit_until_file" -nt "$state_dir/limit-notified" ] && { notify "scheduled runs paused" "Claude usage limit until $limit_until"; touch "$state_dir/limit-notified"; }
+  exit 0
+fi
+
+# A deleted checkout once failed every job for three days with only "line 116" to go on.
+git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 || { log refused "$checkout is missing; clone it again"; notify "$job refused" "$checkout is missing; clone it again"; exit 1; }
+
+# Two jobs in one checkout race for git's index lock and the loser fails. The pid tells a stale lock
+# from a live run; a run that finds the checkout busy works in a worktree of its own instead of waiting.
+lock_dir="$state_dir/locks/$(basename "$checkout")"
+mkdir -p "$state_dir/locks" "$state_dir/parallel"
+busy=
+owned_lock=
+until mkdir "$lock_dir" 2>/dev/null; do
+  other=$(cat "$lock_dir/pid" 2>/dev/null || true)
+  if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then busy="in use by pid $other"; break; fi
+  rm -rf "$lock_dir"
+done
+[ -n "$busy" ] || { echo $$ >"$lock_dir/pid"; owned_lock=$lock_dir; }
+start_watchdog=
+trap '[ -z "$owned_lock" ] || rm -rf "$owned_lock"; [ -z "$start_watchdog" ] || kill "$start_watchdog" 2>/dev/null || true' EXIT
+
+# A pane you stepped into is unfinished work even when it is idle and committed: a scheduled run once
+# reset a checkout under a pane someone was still building in.
+# ~/.claude/hooks/scheduled-pane-handoff.sh marks such panes; a closed workspace frees its checkout.
+checkout_real=$(cd "$checkout" && pwd -P)
+open_workspace_in_checkout() {
+  for marker in "$state_dir"/in-use/*; do
+    [ -f "$marker" ] || continue
+    found=$(gtimeout 60 herdr workspace get "$(basename "$marker")" 2>&1 || true)
+    if [ "$(jq -r '.error.code // empty' <<<"$found" 2>/dev/null)" = workspace_not_found ]; then rm -f "$marker"; continue; fi
+    [ "$(cat "$marker")" != "$checkout_real" ] || { basename "$marker"; return 0; }
+  done
+  return 0
+}
+if [ -z "$busy" ]; then
+  workspace=$(open_workspace_in_checkout)
+  [ -z "$workspace" ] || { busy="has workspace $workspace open"; rm -rf "$owned_lock"; owned_lock=; }
+fi
+
+# An unanswered macOS privacy prompt blocks gtimeout itself (a run once sat 3 h unlogged), so only Apple binaries watch.
+(/bin/sleep "${HERDR_RUN_SKILL_START_WATCHDOG_SECONDS:-600}"; log stalled "Claude not prompted after $((${HERDR_RUN_SKILL_START_WATCHDOG_SECONDS:-600} / 60)) min; look for a privacy prompt on this Mac"; /usr/bin/osascript -e "display notification \"not prompted yet; look for a privacy prompt on this Mac\" with title \"$job stalled\"") &
+start_watchdog=$!
+
+# Herdr agent names are unique among live agents, so a run still going from last time blocks
+# this one instead of stacking a second copy on top of it. An idle agent is a finished run whose
+# pane nobody closed; closing its workspace below frees the name.
+previous_status=$(gtimeout 60 herdr agent get "$job" 2>/dev/null | jq -r '.result.agent.agent_status // empty' || true)
+case "$previous_status" in
+  working|blocked)
+    log skipped "previous run still $previous_status"
+    notify "$job skipped" "the previous run is still $previous_status"
+    exit 0 ;;
+esac
+
+# Herdr names are lowercase, at most 32 characters; workspace ids carry capitals (w1S2), so a raw one is refused.
+kept_agent_name() { printf '%s-%s' "$job" "$1" | tr '[:upper:]' '[:lower:]' | cut -c1-32; }
+
+# We created the previous run's workspace; close it so finished runs do not pile up.
+# One you stepped into stays open (a sweep once closed a pane mid-conversation); free the agent name instead.
+if [ -f "$previous_workspace_file" ]; then
+  previous_workspace=$(cat "$previous_workspace_file")
+  if [ -f "$state_dir/in-use/$previous_workspace" ]; then
+    gtimeout 60 herdr agent rename "$job" "$(kept_agent_name "$previous_workspace")" >/dev/null 2>&1 || log warning "rename of $job in $previous_workspace failed"
+    log kept "previous workspace $previous_workspace open: you stepped in"
+  else
+    gtimeout 120 herdr workspace close "$previous_workspace" >/dev/null 2>&1 || true
+  fi
+fi
+
+# A follow-up never runs again to close its own workspace, so close any a day old that nobody stepped into.
+closed_or_gone() {
+  found=$(gtimeout 60 herdr workspace get "$1" 2>&1 || true)
+  [ "$(jq -r '.error.code // empty' <<<"$found" 2>/dev/null)" != workspace_not_found ] || return 0
+  [ -n "$(find "$2" -mmin +1440)" ] && [ ! -f "$state_dir/in-use/$1" ] || return 1
+  case "$(jq -r '.result.workspace.agent_status // empty' <<<"$found" 2>/dev/null)" in idle|done) ;; *) return 1 ;; esac
+  gtimeout 120 herdr workspace close "$1" >/dev/null 2>&1
+}
+for previous in "$state_dir"/*.workspace; do
+  [ -f "$previous" ] || continue
+  closed_or_gone "$(cat "$previous")" "$previous" || true
+done
+
+# A worktree goes once its workspace is closed. git refuses one with uncommitted changes, so that work stays on disk.
+for record in "$state_dir"/parallel/*; do
+  [ -f "$record" ] || continue
+  closed_or_gone "$(basename "$record")" "$record" || continue
+  worktree=$(cat "$record" 2>/dev/null) || continue
+  rm -f "$record"
+  [ -d "$worktree" ] || continue
+  removed=$(gtimeout 60 git -C "$worktree" worktree remove "$worktree" 2>&1) || log kept "$worktree: $(tail -1 <<<"$removed")"
+done
+
+default_branch=$(git -C "$checkout" rev-parse --abbrev-ref origin/HEAD | cut -d/ -f2-)
+# Another run may be fetching in the same repository; a fetch that loses the ref lock is not worth failing for.
+gtimeout 600 git -C "$checkout" fetch --quiet origin || true
+if [ -n "$busy" ]; then
+  repository=$(dirname "$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir)")
+  run_checkout="$repository.worktrees/$job-$(date +%m%d-%H%M%S)"
+  log parallel "$checkout $busy; running in $run_checkout"
+  mkdir -p "$repository.worktrees"
+  gtimeout 300 git -C "$checkout" worktree add --quiet --detach "$run_checkout" "origin/$default_branch"
+  for path in ${HERDR_RUN_SKILL_LINK:-}; do
+    [ ! -e "$checkout/$path" ] || { mkdir -p "$run_checkout/$(dirname "$path")"; ln -s "$checkout_real/$path" "$run_checkout/$path"; }
+  done
+else
+  run_checkout=$checkout
+  # Two stalls (8.6 h, 3.9 h) sat between the queue and the prompt with nothing logged; a step that
+  # hangs now fails after its timeout and the ERR trap names it. gtimeout is coreutils; macOS has no timeout.
+  # Uncommitted work is the only thing the reset below cannot recover. A branch someone left
+  # checked out is safe to detach: its commits stay on the branch ref.
+  if [ -n "$(gtimeout 300 git -C "$checkout" status --porcelain)" ]; then
+    log refused "uncommitted changes in $checkout"
+    notify "$job refused" "$checkout has uncommitted changes; the reset would wipe them"
+    exit 1
+  fi
+  # A crashed git once left an empty index.lock; every job failed here for 14 h. Only an hour-old lock goes.
+  index_lock="$(git -C "$checkout" rev-parse --git-path index.lock)"; case $index_lock in /*) ;; *) index_lock="$checkout/$index_lock";; esac
+  if [ -n "$(find "$index_lock" -mmin +60 2>/dev/null)" ]; then rm -f "$index_lock"; log warning "removed stale $index_lock"; fi
+  gtimeout 300 git -C "$checkout" checkout --quiet --detach
+  gtimeout 300 git -C "$checkout" reset --quiet --hard "origin/$default_branch"
+  gtimeout 300 git -C "$checkout" clean --quiet -fd
+fi
+# Skills branch their own worktrees off the local default branch; keep it current when nothing has it checked out.
+git -C "$checkout" fetch --quiet origin "$default_branch:$default_branch" 2>/dev/null || true
+
+env_args=(--env "SCHEDULED_AGENT_RUN=$job")
+for name in ${HERDR_RUN_SKILL_ENV:-}; do env_args+=(--env "$name=${!name}"); done
+read -r -a claude_args <<<"${HERDR_RUN_SKILL_CLAUDE_ARGS:-}"
+permission_args=(--dangerously-skip-permissions)
+[ -z "${HERDR_RUN_SKILL_PERMISSION_MODE:-}" ] || permission_args=(--permission-mode "$HERDR_RUN_SKILL_PERMISSION_MODE")
+created=$(gtimeout 120 herdr workspace create --cwd "$run_checkout" --label "$job $(date +%m-%d)" --no-focus ${env_args[@]+"${env_args[@]}"})
+workspace_id=$(jq -r .result.workspace.workspace_id <<<"$created")
+pane_id=$(jq -r .result.root_pane.pane_id <<<"$created")
+echo "$workspace_id" >"$previous_workspace_file"
+[ "$run_checkout" = "$checkout" ] || echo "$run_checkout" >"$state_dir/parallel/$workspace_id"
+
+# A kept pane can still hold the name if the rename above failed, and agent start then fails with agent_name_taken every run.
+holder=$(gtimeout 60 herdr agent get "$job" 2>/dev/null | jq -r '.result.agent.pane_id // empty' || true)
+[ -z "$holder" ] || [ "$holder" = "$pane_id" ] || gtimeout 60 herdr agent rename "$holder" "$(kept_agent_name "${holder%%:*}")" >/dev/null 2>&1 || log warning "$job name held by $holder; rename failed"
+
+# The new pane's shell takes a moment to reach a prompt, and agent start refuses it until then.
+for attempt in $(seq 1 15); do
+  herdr agent start "$job" --kind claude --pane "$pane_id" --timeout 120000 -- "${permission_args[@]}" ${claude_args[@]+"${claude_args[@]}"} >/dev/null 2>&1 && break
+  # A failed start can still claim the agent name, and every retry then collides with it.
+  started=$(herdr agent get "$job" 2>/dev/null | jq -r --arg pane "$pane_id" 'select(.result.agent.pane_id == $pane) | .result.agent.agent_status' || true)
+  [ "$started" = idle ] && break
+  if [ -n "$started" ]; then
+    log "$started" "at start in $workspace_id"
+    herdr pane read "$pane_id" --source visible > "$state_dir/$job.blocked-screen.txt" 2>&1 || true  # the dialog is gone by the time anyone attaches
+    notify "$job $started at start" "Claude is waiting in workspace $workspace_id; attach to see why"
+    exit 1
+  fi
+  [ "$attempt" -lt 15 ] || herdr agent start "$job" --kind claude --pane "$pane_id" --timeout 120000 -- "${permission_args[@]}" ${claude_args[@]+"${claude_args[@]}"} >/dev/null
+  sleep 1
+done
+# A blocked run stops the wait so the notify below says so; gtimeout covers a socket that never answers.
+# Keys typed before Claude's input box is ready are dropped (agent_prompt_stalled, box still empty): type again.
+kill "$start_watchdog" 2>/dev/null || true
+for prompt_attempt in 1 2 3; do
+  gtimeout $((timeout_minutes * 60 + 120)) herdr agent prompt "$job" "$prompt" --wait --until idle --until done --until blocked --timeout $((timeout_minutes * 60000)) >"$state_dir/$job.last.json" || true
+  [ "$(jq -r '.error.code // empty' "$state_dir/$job.last.json" 2>/dev/null)" = agent_prompt_stalled ] || break
+  herdr agent read "$job" 2>/dev/null | grep -qF -- "${prompt:0:20}" && break
+  echo "prompt dropped in $workspace_id (try $prompt_attempt), typing it again" >&2
+  sleep 3
+done
+
+session_id=$(jq -r .result.agent.agent_session.value "$state_dir/$job.last.json" 2>/dev/null || true)
+transcript="$HOME/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$run_checkout")/$session_id.jsonl"
+# A turn can end while a background task it started still runs, and the task's result starts the real last turn.
+# A run was once marked done on "Waiting on the probe", two seconds before that result came.
+turn_unsettled() {
+  [ -f "$transcript" ] || return 1
+  jq -en '[inputs] as $entries
+    | [$entries[] | select(.type=="user") | .message.content | arrays | .[] | select(.type=="tool_result")
+       | {use: .tool_use_id, text: (.content | if type=="array" then (.[0].text // "") else (. // "") end)}] as $results
+    | [$results[] | select(.text | startswith("Command running in background with ID:") or startswith("Async agent launched"))
+       | {use, task: (first(.text | scan("(?:with ID|agentId): ([a-z0-9]+)")[0]) // "")}] as $started
+    # A task stopped with TaskStop never gets a task-notification; a run once waited 4 h on one.
+    | [$results[] | .text | fromjson? | objects | select(.message // "" | startswith("Successfully stopped task")) | .task_id] as $stopped
+    | [$entries[] | select(.type=="user" or .type=="attachment" or .type=="queue-operation") | .. | strings
+       | select(startswith("<task-notification>"))] as $notifications
+    | [$notifications[] | scan("<tool-use-id>([^<]+)</tool-use-id>")[0]] as $finished
+    | any($started[]; (.use | IN($finished[]) | not) and (.task | IN($stopped[]) | not))
+      or ([$notifications[] | {task: scan("<task-id>([^<]+)</task-id>")[0], waiting: contains("is waiting on its own background work")}]
+          | group_by(.task) | any(last.waiting and (last.task | IN($stopped[]) | not)))
+      or ([$entries[] | select(.type=="user" or .subtype=="turn_duration")] | last | .type == "user")' "$transcript" >/dev/null
+}
+# Claude's own usage limit message ends the turn with no turn_duration, which reads as a turn still running.
+usage_limit_line() {
+  [ -f "$transcript" ] && jq -rn 'last(inputs | select(.type=="assistant")) | select(.isApiErrorMessage == true)
+    | .message.content[0].text // empty | select(test("hit your.*limit"; "i"))' "$transcript" 2>/dev/null | grep .
+}
+# "resets 1pm (Europe/London)" as epoch seconds; a reset text gdate cannot read pauses runs for an hour.
+limit_reset_epoch() {
+  local reset=${1##*resets } zone at
+  zone=$(sed -n 's/.*(\(.*\))$/\1/p' <<<"$reset")
+  at=$(gdate -d "${zone:+TZ=\"$zone\" }${reset%% (*}" +%s 2>/dev/null) || at=$(($(date +%s) + 3600))
+  [ "$at" -gt "$(date +%s)" ] && echo "$at" || echo $((at + 86400))
+}
+status=$(herdr agent get "$job" 2>/dev/null | jq -r .result.agent.agent_status || echo "gone")
+# Every prompt dropped leaves an idle pane that would read as a finished run.
+if [ "$status" = idle ] && [ "$(jq -r '.error.code // empty' "$state_dir/$job.last.json" 2>/dev/null)" = agent_prompt_stalled ]; then status=stalled; fi
+while { turn_unsettled || [ "$status" = working ]; } && [ "$SECONDS" -lt $((timeout_minutes * 60)) ]; do
+  case "$status" in idle|done|working) ;; *) break ;; esac
+  usage_limit_line >/dev/null && break
+  sleep 10
+  status=$(herdr agent get "$job" 2>/dev/null | jq -r .result.agent.agent_status || echo "gone")
+done
+case "$status" in idle|done) ! turn_unsettled || status=unfinished ;; esac
+limit_line=$(usage_limit_line) && status=limit
+# Herdr says idle for a finished pane someone has seen; history keeps idle for "no run, queue empty".
+[ "$status" = idle ] && status=done
+
+# The pane closes on the next run, so keep the report: the assistant text after its last tool
+# call, from Claude's own transcript of the session, bounded to the first prompt in case someone
+# has already typed a second one. Injected prompts (command expansion, skill loads) are isMeta.
+report="$state_dir/reports/$job-$(date +%F).md"
+mkdir -p "$state_dir/reports"
+if [ -f "$transcript" ]; then
+  jq -r -n '
+    def text: .message.content | if type=="string" then . elif .[0].type=="text" then .[0].text else null end;
+    # Background agent results and compaction summaries arrive as user messages; neither is a second prompt.
+    def human: .type=="user" and (.isMeta != true) and (.isCompactSummary != true) and (text | . != null and (startswith("<task-notification>") | not));
+    [inputs] | (map(human) | indices(true)[1]) as $second
+    | (if $second then .[:$second] else . end)
+    | map(select(.type=="assistant") | .message.content[]? | if .type=="tool_use" then "\u001eTOOL" elif .type=="text" then .text else empty end) | .[]' "$transcript" \
+    | awk '/^\x1eTOOL$/{buf=""; next} {buf = buf $0 "\n"} END{printf "%s", buf}' >"$report"
+fi
+if [ "$status" = unfinished ]; then
+  { printf 'UNFINISHED: background work was still running at the %s min timeout; the text below is not the final report.\n\n' "$timeout_minutes"; cat "$report" 2>/dev/null || true; } >"$report.tmp"
+  mv "$report.tmp" "$report"
+fi
+if [ "$status" = limit ]; then
+  { printf 'LIMIT: Claude usage limit hit; resets %s\n\n' "${limit_line##*resets }"; cat "$report" 2>/dev/null || true; } >"$report.tmp"
+  mv "$report.tmp" "$report"
+  limit_reset_epoch "$limit_line" >"$limit_until_file"
+fi
+
+# idle and done both mean the turn finished; blocked means it is waiting on you.
+case "$status" in idle|done) sound=done ;; *) sound=request ;; esac
+notify "$job: $status" "workspace $workspace_id in Herdr; report in ${report#"$HOME"/}" "$sound"
+log "$status" "$workspace_id${limit_line:+ resets ${limit_line##*resets }}"
+exit
+}

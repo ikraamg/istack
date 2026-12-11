@@ -1,0 +1,57 @@
+#!/bin/bash
+# Prints how every scheduled skill run ended in the last 14 days, what the audit found stale,
+# the follow-ups still to fire, and a second machine's runs when ISTACK_PEER names its ssh host.
+# The one place to look instead of history.log and the plists.
+set -euo pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+state_dir="$HOME/.local/state/herdr-run-skill"
+since=$(date -u -v-14d +%FT%TZ)
+peer=${ISTACK_PEER:-}
+
+# $1 is a history.log; $2 its reports directory, empty when the reports are on another machine.
+print_runs() {
+  printf '%-26s %-20s %-8s %s\n' JOB "LAST RUN (UTC)" STATUS "DETAIL / REPORT"
+  awk -v since="$since" '$1 >= since {print $2}' "$1" | sort -u | while read -r job; do
+    line=$(awk -v job="$job" '$2 == job' "$1" | tail -1)
+    read -r stamp _ status detail <<<"$line"
+    report=$([ -n "$2" ] && ls -t "$2/$job-"*.md 2>/dev/null | head -1 || true)
+    case "$status" in
+      done|idle) [ -n "$report" ] && detail=${report#"$HOME"/} ;;
+    esac
+    printf '%-26s %-20s %-8s %s\n' "$job" "${stamp%Z}" "$status" "$detail"
+  done
+}
+
+# The audit rewrites its file every hour; an old file means the audit itself stopped, not that all is well.
+print_audit() {
+  if [ ! -e "$1" ] || [ $(( $(date +%s) - $(stat -f %m "$1") )) -gt 7200 ]; then
+    echo "AUDIT NOT RUNNING: last result $([ -e "$1" ] && date -r "$1" '+%F %H:%M' || echo never); see audit.launchd.log"
+  elif [ -s "$1" ]; then
+    echo "audit (hourly) found stale:"; sed 's/^/  /' "$1"
+  else
+    echo "audit (hourly): nothing stale"
+  fi
+}
+
+print_runs "$state_dir/history.log" "$state_dir/reports"
+
+echo; print_audit "$state_dir/audit.stale"
+
+if command -v herdr-followup >/dev/null; then
+  echo; echo "follow-ups to fire:"; herdr-followup list | sed 's/^/  /'
+fi
+
+[ -n "$peer" ] || exit 0
+echo; echo "$peer:"
+peer_files=$(mktemp -d)
+trap 'rm -rf "$peer_files"' EXIT
+if scp -p -q -o BatchMode=yes -o ConnectTimeout=10 "$peer:.local/state/herdr-run-skill/history.log" "$peer:.local/state/herdr-run-skill/audit.stale" "$peer:.local/bin/herdr-run-skill" "$peer_files/" 2>/dev/null ||
+   [ -s "$peer_files/history.log" ]; then
+  print_runs "$peer_files/history.log" "" | sed 's/^/  /'
+  print_audit "$peer_files/audit.stale" | sed 's/^/  /'
+  # Both machines pull istack hourly; a difference means one of them is stuck behind.
+  cmp -s "$peer_files/herdr-run-skill" "$(dirname "$(readlink -f "$0")")/herdr-run-skill" ||
+    echo "  RUNNER DIFFERS from this machine's: check istack-pull in its history.log"
+else
+  echo "  unreachable"
+fi

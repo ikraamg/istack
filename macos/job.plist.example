@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- One scheduled job. Copy to ~/Library/LaunchAgents/local.istack.job.<job>.plist, replace HOME_DIR,
+     then: launchctl bootstrap gui/$(id -u) <that file>. The label must start local.istack.job. for the audit to watch it. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>local.istack.job.daily-check</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>HOME_DIR/.local/bin/scheduled-shell</string>
+		<string>HOME_DIR/.local/bin/herdr-run-skill</string>
+		<string>daily-check</string>                        <!-- job name: [a-z][a-z0-9_-]{0,31} -->
+		<string>HOME_DIR/src/myapp-scheduled</string>       <!-- a clone only the scheduler uses: it is reset hard -->
+		<string>/daily-check</string>                       <!-- the prompt: a skill or plain words -->
+		<string>45</string>                                 <!-- timeout in minutes -->
+	</array>
+	<key>StandardErrorPath</key><string>HOME_DIR/.local/state/herdr-run-skill/daily-check.launchd.log</string>
+	<key>StandardOutPath</key><string>HOME_DIR/.local/state/herdr-run-skill/daily-check.launchd.log</string>
+	<!-- Daily at 07:00. Add Weekday (0-7) for weekly, Day for monthly, only Minute for hourly. -->
+	<key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
+</dict>
+</plist>

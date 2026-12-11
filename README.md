@@ -1,0 +1,94 @@
+# istack
+
+A way to run many Claude Code sessions side by side, run some of them on a timer, and answer all of them from
+your phone. It is a setup prompt, a few shell scripts and the lessons that made them reliable. It holds no
+project code and no details of any one machine.
+
+Start with [`PROMPT.md`](PROMPT.md): paste it into Claude Code on a new machine and it does the setup with you.
+
+## The pieces
+
+| Piece | What it does |
+|---|---|
+| [Tailscale](https://tailscale.com) | A private network between your machines and your phone. Everything below is reached over it, never the open internet. |
+| [Herdr](https://herdr.dev) | Runs agent sessions in workspaces and panes, with a CLI to start, read and prompt them. |
+| [Collie](https://github.com/AltanS/collie) | A phone app (PWA) for Herdr: a chat view of every session, push alerts, one-tap answers. Several machines join one Collie as a crew. |
+| `bin/herdr-run-skill` | Runs one Claude prompt unattended in its own Herdr workspace, saves the final message as a report and logs how it ended. |
+| `bin/herdr-followup` | Books a one-off run for a later date through the same runner ("check this on Friday"). |
+| `bin/herdr-handoff` | Moves work out of a scheduled pane into a workspace of its own, so the job's next run cannot reset it. |
+| `bin/herdr-runs` | One table: last run of every job, what the audit found late, follow-ups still to fire. |
+| `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. |
+| `bin/istack-pull` | Hourly `git pull` of this repo, so every machine runs the same scripts. |
+| `claude/` | A hook that notices when you type into a scheduled pane, and the `CLAUDE.md` lines that make sessions readable from a phone. |
+| `macos/`, `linux/` | Scheduling: launchd on macOS (tested), systemd user timers on Linux (notes, untested). |
+
+## How a day works
+
+- **Scheduled runs.** launchd (or systemd) starts `herdr-run-skill <job> <checkout> <prompt> <minutes>`. It
+  resets a clone only the scheduler uses, opens a workspace labelled `<job> MM-DD`, runs Claude with
+  `SCHEDULED_AGENT_RUN=<job>` set, and waits. The outcome is one line in
+  `~/.local/state/herdr-run-skill/history.log`, a report in `reports/<job>-<date>.md`, and an alert in Herdr
+  and Notification Center. Collie shows the pane like any other session.
+- **Stepping in.** You see a report on your phone and type a reply into that pane. The hook marks the pane
+  in use, so the next run of any job leaves that checkout alone and works in a fresh worktree instead.
+- **Handoffs.** Work bigger than a quick answer leaves the scheduled pane with `herdr-handoff "<prompt>"`. By
+  default it starts a fresh session, after a no-context Claude reads the brief and names the facts it lacks.
+  `--fork` copies the conversation instead. `herdr-handoff status` says what each one did, even after it closed.
+- **Follow-ups.** `herdr-followup <job> "2026-12-20 09:00" "<prompt>" <checkout>` books a one-off run. Write
+  the prompt for a stranger: the question, today's numbers, where the data is, what to report.
+- **Several machines.** One always-on machine (the lead) runs the jobs; the laptop you type from joins its
+  Collie crew. `herdr --machine <name>` drives another machine's panes; `ISTACK_PEER=<ssh host>` makes
+  `herdr-runs` show that machine's runs too.
+
+## Knobs
+
+All optional environment variables, set in the job's plist or unit:
+
+- `HERDR_RUN_SKILL_ENV`: names of variables to pass into the pane (the Herdr server starts it, not your shell).
+- `HERDR_RUN_SKILL_LINK`: gitignored paths (keys, `.env`) a parallel worktree links from the main checkout.
+- `HERDR_RUN_SKILL_PERMISSION_MODE`: replaces `--dangerously-skip-permissions`, for example `dontAsk`.
+- `HERDR_RUN_SKILL_CLAUDE_ARGS`: extra `claude` arguments, such as a `--settings` file.
+- `ISTACK_CHECKOUT`: the default checkout for `herdr-followup`.
+
+## Lessons the scripts already handle
+
+Each cost us hours or days before it became a line of code. The comments in `bin/` say where.
+
+- A run that never starts writes nothing. Only an audit that compares "last finished" with the schedule catches it.
+- macOS asks for file access again for the first non-Apple binary in a launchd job whenever its path changes,
+  and the job sits on the dialog for hours. `scheduled-shell` is one fixed binary in front of every job, so one
+  Full Disk Access grant covers them all. Rebuilding it changes its hash: grant it again.
+- Two jobs in one checkout fight over git's lock. The runner keeps a lock per checkout and sends the second job
+  to its own worktree.
+- A scheduled run resets its checkout hard. Never point a job at a clone you work in.
+- A new checkout stops on Claude's "trust this folder?" dialog. The runner saves the screen to
+  `<job>.blocked-screen.txt` and logs `blocked at start`; open `claude` there once and accept it.
+- A turn can end while a background task it started is still running. The runner reads the transcript and
+  waits for the result, or logs `unfinished`.
+- When the Claude usage limit hits, every later run would wait out its timeout. The runner reads the reset time
+  and skips runs until then.
+- Keys typed before Claude's input box is ready are lost. The runner checks and types the prompt again.
+- Herdr agent names are `[a-z][a-z0-9_-]{0,31}`; a longer name fails only when the job fires.
+- A stale `index.lock` from a crashed git blocks every run. The runner removes one over an hour old.
+
+## Things to know that no script fixes
+
+- **macOS needs a reboot before 49 days of uptime.** Past that, closed TCP connections never expire, local
+  ports run out, and the machine drops off the network. Schedule the reboot.
+- **Unattended runs skip permission prompts by default.** Decide what a job may do without you; use
+  `HERDR_RUN_SKILL_PERMISSION_MODE` and Claude Code's allow and deny lists to narrow it.
+- **Logins in panes.** If scheduled panes say Claude is not logged in (a locked keychain over SSH or launchd),
+  run `claude setup-token` and export the token from `~/.zshenv`, outside any repo. It expires after about a year.
+- **Collie is shell access to your machine from your phone.** Keep it on `tailscale serve`, never `funnel`,
+  and pair only your own devices.
+- **Each fresh session starts with your whole `CLAUDE.md`, skills and tool list**, often 100k tokens.
+  A handoff or a worker is not free; one per independent piece of work.
+
+## Layout
+
+    PROMPT.md                  the setup prompt
+    install.sh                 macOS: link bin/, build scheduled-shell, load pull and audit
+    bin/                       the runner scripts
+    claude/                    hook, settings snippet, CLAUDE.md snippet
+    macos/                     scheduled-shell.c, job and keep-awake plists
+    linux/                     systemd units and porting notes

@@ -1,0 +1,93 @@
+#!/bin/bash
+# Moves follow-up work out of a scheduled run's pane into a Herdr workspace of its own, so the job's next
+# run cannot close the pane or reset the checkout under it. Run it once per independent piece of work.
+#
+#   herdr-handoff "<prompt>"          start clean: the prompt carries every fact the work needs
+#   herdr-handoff --fork "<prompt>"   fork this conversation: only when re-explaining would lose detail
+#   --brief-checked                   skip the no-context read of a fresh brief (it refuses once on GAPS)
+#   herdr-handoff status              what each handoff from this run did, even after its pane closed
+#
+# Run from inside a scheduled pane (SCHEDULED_AGENT_RUN is set).
+set -euo pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
+job=${SCHEDULED_AGENT_RUN:?herdr-handoff runs inside a scheduled pane, where SCHEDULED_AGENT_RUN names the job}
+log_dir="$HOME/.local/state/herdr-run-skill/handoffs"
+mkdir -p "$log_dir"
+run_session=$(herdr agent get "$job" | jq -er .result.agent.agent_session.value)
+run_log="$log_dir/$run_session"
+
+transcripts="$HOME/.claude/projects/$(sed 's#[/.]#-#g' <<<"$PWD")"
+
+workspace_open() { herdr workspace get "$1" >/dev/null 2>&1; }
+any_handoff_closed() {
+  while IFS=$'\t' read -r _ workspace _; do workspace_open "$workspace" || return 0; done <"$run_log"
+  return 1
+}
+handoff_report() {
+  while IFS=$'\t' read -r name workspace summary handoff_transcripts; do
+    transcript=$(grep -lF "follow-up session $name " "${handoff_transcripts:-$transcripts}"/*.jsonl 2>/dev/null | head -1 || true)
+    alive=$(workspace_open "$workspace" && echo open || echo closed)
+    last=$([ -n "$transcript" ] && jq -r 'select(.type=="assistant")|.message.content[]?|select(.type=="text")|.text' "$transcript" | tr '\n' ' ' | tail -c 300)
+    echo "$name ($workspace, $alive): $summary"
+    echo "  $([ -n "$transcript" ] && echo "ran, $transcript; last said: $last" || echo "no transcript: it never started")"
+  done <"$run_log"
+}
+[ "${1:-}" = status ] && { [ -s "$run_log" ] && handoff_report || echo "no handoffs from this run"; exit 0; }
+
+fork=false seen=false brief_checked=false
+while [ $# -gt 1 ]; do
+  case $1 in --fork) fork=true ;; --fresh) ;; --seen) seen=true ;; --brief-checked) brief_checked=true ;; *) break ;; esac
+  shift
+done
+prompt=${1:?give the follow-up prompt}
+# A flag typed as the prompt (--help) would otherwise start a real session.
+case $prompt in -*) echo "herdr-handoff: '$prompt' is not a prompt; usage: herdr-handoff [--fork] [--seen] [--brief-checked] \"<prompt>\" | status" >&2; exit 2 ;; esac
+# A run once read three finished, closed handoffs as "never started" and started them again.
+if [ "$seen" = false ] && [ -s "$run_log" ] && any_handoff_closed; then
+  handoff_report
+  echo "herdr-handoff: a handoff above has closed; read what it did before starting this. Not a repeat? Run again with --seen." >&2
+  exit 3
+fi
+
+# A no-context session reads a fresh brief first and names the facts it lacks.
+if [ "$fork" = false ] && [ "$brief_checked" = false ]; then
+  started=$(date +%s)
+  check=$( { cat <<'BRIEF_CHECK'
+Another Claude session is about to start a fresh session with ONLY the brief below. That session will have this repo, its CLAUDE.md, git, its usual tools and the web, but nothing from the conversation that wrote the brief. Do not do the work and do not use tools. Judge the brief only.
+
+1. In at most three lines, say what you would do and what "done" looks like.
+2. List each fact the work needs that is NOT in the brief AND that the session could not find for itself by reading the repo, git, logs, logs, data or the web: a decision someone made, a number or id someone was told, which option was picked, who to ask, where a file outside the repo lives. Do not list things it can look up. Do not list style wishes.
+3. End with exactly one line: VERDICT: CLEAR (nothing in 2) or VERDICT: GAPS (something in 2).
+
+BRIEF:
+BRIEF_CHECK
+    printf '%s\n' "$prompt"; } |
+    gtimeout 180 claude -p --model sonnet --tools "" --no-session-persistence 2>/dev/null || true)
+  verdict=$(grep -o 'VERDICT: [A-Z]*' <<<"$check" | tail -1 | cut -d' ' -f2 || true)
+  printf '%s\t%s\t%s\t%s\t%ss\n' "$(date -u +%FT%TZ)" "$job" "${verdict:-ERROR}" "${#prompt}" "$(($(date +%s) - started))" >>"$log_dir/brief-checks.tsv"
+  if [ "$verdict" = GAPS ]; then
+    echo "$check"
+    echo "herdr-handoff: a session with no context says the brief above lacks facts. Add them, or run again with --brief-checked if it can find them itself." >&2
+    exit 4
+  fi
+fi
+
+claude_args=(--dangerously-skip-permissions)
+[ "$fork" = false ] || claude_args+=(--resume "$run_session" --fork-session)
+# Seconds keep back-to-back handoffs apart; herdr agent names are at most 32 characters.
+name="${job:0:18}-fu-$(date +%d%H%M%S)"
+# HERDR_HANDOFF lets scheduled-pane-handoff.sh mark the pane in use once you type in it; until then herdr-run-skill closes it a day after it goes idle.
+created=$(herdr workspace create --cwd "$PWD" --label "$name" --no-focus --env "HERDR_HANDOFF=$name")
+jq -r .result.workspace.workspace_id <<<"$created" >"$HOME/.local/state/herdr-run-skill/$name.workspace"
+pane=$(jq -r .result.root_pane.pane_id <<<"$created")
+
+# The new pane's shell takes a moment to reach a prompt, and agent start refuses it until then.
+for attempt in $(seq 1 15); do
+  start_error=$(herdr agent start "$name" --kind claude --pane "$pane" --timeout 120000 -- "${claude_args[@]}" 2>&1 >/dev/null) && break
+  [ "$attempt" -lt 15 ] || { echo "could not start claude in pane $pane: $start_error" >&2; exit 1; }
+  sleep 1
+done
+printf '%s\t%s\t%s\t%s\n' "$name" "$(jq -r .result.workspace.workspace_id <<<"$created")" "$(tr '\n\t' '  ' <<<"$prompt" | cut -c1-120)" "$transcripts" >>"$run_log"
+herdr agent prompt "$name" "You are follow-up session $name handed out of the scheduled $job run. $PWD is reset by that job's next run: make a worktree of your own before you change anything. $prompt" >/dev/null
+echo "handed off to $name (workspace $(jq -r .result.workspace.workspace_id <<<"$created"), $([ "$fork" = true ] && echo forked || echo fresh)); herdr-handoff status shows what it did"

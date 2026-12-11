@@ -1,0 +1,11 @@
+# Copy and rename per job. Persistent=true runs a job the machine slept through as soon as it wakes.
+[Unit]
+Description=istack daily-check at 07:00
+
+[Timer]
+OnCalendar=*-*-* 07:00
+Persistent=true
+Unit=istack-job@daily-check.service
+
+[Install]
+WantedBy=timers.target

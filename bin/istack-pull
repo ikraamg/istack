@@ -1,0 +1,8 @@
+#!/bin/bash
+# Pulls this clone every hour so each Mac runs the same runner. Each pull writes a history line, so
+# the audit flags a pull that keeps failing the same way it flags a late job.
+set -uo pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+repo=$(cd "$(dirname "$0")/.." && pwd)
+if output=$(gtimeout 120 git -C "$repo" pull --quiet --ff-only 2>&1); then status=done; else status=failed; fi
+echo "$(date -u +%FT%TZ) istack-pull $status $(git -C "$repo" rev-parse --short HEAD) $(tr '\n' ' ' <<<"$output")" >>"$HOME/.local/state/herdr-run-skill/history.log"

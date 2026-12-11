@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Keeps the always-on Mac awake so launchd jobs fire on time. Copy to ~/Library/LaunchAgents/local.istack.keep-awake.plist. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>local.istack.keep-awake</string>
+	<key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-dimsu</string></array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+</dict>
+</plist>

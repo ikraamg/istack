@@ -1,0 +1,84 @@
+#!/bin/bash
+# Schedules one Claude Code skill run for a later date through herdr-run-skill, and drops the
+# schedule as soon as it fires, so the run lands in history.log and reports/ like any other job.
+#
+#   herdr-followup <job-name> <when> <prompt> [checkout] [timeout-minutes]
+#   herdr-followup list
+#   herdr-followup cancel <job-name>
+#
+# <when> is YYYY-MM-DD or "YYYY-MM-DD HH:MM" in local time; a bare date means 09:00. A Mac that
+# is asleep at that minute runs the job when it wakes. The checkout is reset hard: give a scheduler-owned clone.
+set -euo pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+agents="$HOME/Library/LaunchAgents"
+prefix=local.istack.followup
+state_dir="$HOME/.local/state/herdr-run-skill"
+
+case "${1:-}" in
+  list)
+    found=
+    for plist in "$agents"/$prefix.*.plist; do
+      [ -e "$plist" ] || continue
+      found=1
+      job=$(basename "$plist" .plist); job=${job#"$prefix".}
+      arguments=$(plutil -extract ProgramArguments json -o - "$plist")
+      printf '%s  %-28s %s\n' "$(jq -r '.[-4]' <<<"$arguments")" "$job" "$(jq -r '.[-2]' <<<"$arguments" | head -1 | cut -c1-90)"
+    done
+    [ -n "$found" ] || echo "no follow-ups scheduled"
+    exit 0 ;;
+  cancel)
+    label=$prefix.$2
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    rm -f "$agents/$label.plist"
+    echo "canceled $2"
+    exit 0 ;;
+  --fire)
+    # launchd runs this. The plist goes first, so a run still going can never be fired twice
+    # and the audit reads a plist still present after its time as a run that never started.
+    shift
+    job=$1; checkout=$3; prompt=$4; timeout_minutes=$5
+    rm -f "$agents/$prefix.$job.plist"
+    herdr-run-skill "$job" "$checkout" "$prompt" "$timeout_minutes" || exit
+    # A skipped follow-up has no schedule left, so it books itself again an hour later.
+    grep " $job " "$state_dir/history.log" | tail -1 | grep -q " skipped " || exit 0
+    rebook_at=$(date -v+1H '+%Y-%m-%d %H:%M')
+    "$0" "$job" "$rebook_at" "$prompt" "$checkout" "$timeout_minutes" >/dev/null
+    echo "$(date -u +%FT%TZ) $job rebooked for $rebook_at" >>"$state_dir/history.log"
+    exit 0 ;;
+  ""|-h|--help)
+    sed -n '2,10p' "$0" | cut -c3-
+    exit 0 ;;
+esac
+
+job=$1; when=$2; prompt=$3
+checkout=${4:-${ISTACK_CHECKOUT:?give a checkout or set ISTACK_CHECKOUT to a scheduler-owned clone}}
+timeout_minutes=${5:-60}
+# herdr agent names start with a letter and stop at 32 characters; a longer one fails only when it fires.
+[[ $job =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { echo "job name: a lowercase letter, then lowercase letters, digits, - or _, 32 characters at most" >&2; exit 1; }
+[[ $when =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && when="$when 09:00"
+due=$(date -j -f '%Y-%m-%d %H:%M' "$when" +%s)
+[ "$due" -gt "$(date +%s)" ] || { echo "$when is in the past" >&2; exit 1; }
+git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 || { echo "$checkout is not a git checkout" >&2; exit 1; }
+label=$prefix.$job
+plist=$agents/$label.plist
+[ -e "$plist" ] && { echo "$job is already scheduled; herdr-followup cancel $job first" >&2; exit 1; }
+
+mkdir -p "$state_dir"
+python3 - "$plist" "$label" "$job" "$when" "$checkout" "$prompt" "$timeout_minutes" "$state_dir" "$due" "$HOME/.local/bin/herdr-followup" <<'PY'
+import plistlib, sys, time
+plist, label, job, when, checkout, prompt, timeout, state_dir, due, program = sys.argv[1:]
+fire = time.localtime(int(due))
+with open(plist, "wb") as handle:
+    plistlib.dump({
+        "Label": label,
+        "ProgramArguments": [program.replace("/herdr-followup", "/scheduled-shell"), program, "--fire", job, when, checkout, prompt, timeout],
+        "StartCalendarInterval": {"Month": fire.tm_mon, "Day": fire.tm_mday, "Hour": fire.tm_hour, "Minute": fire.tm_min},
+        "StandardOutPath": f"{state_dir}/{job}.launchd.log",
+        "StandardErrorPath": f"{state_dir}/{job}.launchd.log",
+    }, handle)
+PY
+# A fired follow-up stays loaded without its plist until reboot, which blocks reusing its name.
+launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$plist"
+echo "scheduled $job for $when in $checkout"
+echo "herdr-followup list shows it; herdr-runs shows the outcome; herdr-followup cancel $job drops it"
