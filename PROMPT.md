@@ -23,7 +23,8 @@ hands (a password, a system dialog, my phone) and say exactly what to click.
    `collie push-keys`. Then `collie qr` and walk me through adding it to my phone's home screen and
    `collie pair`. Prove it: `collie doctor` is clean and I see this machine's sessions on my phone. On a second
    machine, join the lead's crew (`collie crew` / `collie join`) so all sessions show in one Collie.
-5. **Claude Code wiring.** Copy `claude/hooks/scheduled-pane-handoff.sh` to `~/.claude/hooks/`, merge
+5. **Claude Code wiring.** Copy `claude/hooks/*` to `~/.claude/hooks/` and `claude/skills/*` to
+   `~/.claude/skills/`, merge
    `claude/settings.snippet.json` into `~/.claude/settings.json` (keep what is there), and append
    `claude/CLAUDE.snippet.md` to `~/.claude/CLAUDE.md`. Show me the diff of both files before you save.
 6. **Runner (lead only).** macOS: `./install.sh`, then walk me through giving `~/.local/bin/scheduled-shell`
@@ -33,9 +34,10 @@ hands (a password, a system dialog, my phone) and say exactly what to click.
    `loginctl enable-linger`. Tell me the macOS 49-day uptime bug in README and when the next reboot is due.
 8. **A scheduled checkout (lead only).** Ask me which repo the jobs work in, and clone it again to a path
    only the scheduler uses (for example `~/src/<repo>-scheduled`). Never point a job at a checkout I work in:
-   every run resets it hard. Then run `claude --dangerously-skip-permissions` once in that clone and get past
-   every first-run screen: security notes (Enter), "trust this folder" (Yes), the bypass-permissions warning
-   (Yes, I accept). A scheduled run cannot answer them and ends `blocked at start` or `no-transcript`.
+   every run resets it hard. Then `claude-trust <the folder that holds that clone>`: it trusts that folder and
+   every folder under it (worktrees included) and skips Claude's first-run screens, which a scheduled run
+   cannot answer (it would end `blocked at start` or `no-transcript`). Quit any open Claude session first:
+   Claude rewrites `~/.claude.json` while it runs.
 9. **Prove the loop (lead only).** Book a follow-up five minutes out:
    `herdr-followup istack-smoke "<now + 5 min>" "Say hello, then run herdr-handoff --brief-checked \"Write the date to /tmp/istack-handoff\"" <checkout> 10`.
    Watch it start in Herdr and in Collie, then check `herdr-runs`, the report in

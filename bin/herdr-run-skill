@@ -259,8 +259,8 @@ case "$status" in idle|done) ! turn_unsettled || status=unfinished ;; esac
 limit_line=$(usage_limit_line) && status=limit
 # Herdr says idle for a finished pane someone has seen; history keeps idle for "no run, queue empty".
 [ "$status" = idle ] && status=done
-# A first-run screen (security notes, folder trust) leaves an idle pane and no transcript; that is not a finished run.
-[ "$status" != done ] || [ -f "$transcript" ] || status=no-transcript
+# An idle pane with no transcript never ran Claude (a first-run or trust screen); five follow-ups logged done that way.
+if [ "$status" = done ] && [ ! -f "$transcript" ]; then status=no-transcript; herdr pane read "$pane_id" --source visible >"$state_dir/$job.no-transcript-screen.txt" 2>&1 || true; fi
 
 # The pane closes on the next run, so keep the report: the assistant text after its last tool
 # call, from Claude's own transcript of the session, bounded to the first prompt in case someone

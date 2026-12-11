@@ -18,8 +18,9 @@ Start with [`PROMPT.md`](PROMPT.md): paste it into Claude Code on a new machine 
 | `bin/herdr-handoff` | Moves work out of a scheduled pane into a workspace of its own, so the job's next run cannot reset it. |
 | `bin/herdr-runs` | One table: last run of every job, what the audit found late, follow-ups still to fire. |
 | `bin/herdr-run-skill-audit` | Hourly. Flags a job that has not finished in its expected gap. A run that never started leaves no trace, so this is the only thing that notices. |
+| `bin/claude-trust` | Trusts a folder and everything under it in Claude, and skips the first-run screens, so unattended runs never stop on a dialog. |
 | `bin/istack-pull` | Hourly `git pull` of this repo, so every machine runs the same scripts. |
-| `claude/` | A hook that notices when you type into a scheduled pane, and the `CLAUDE.md` lines that make sessions readable from a phone. |
+| `claude/` | Hooks (one notices when you type into a scheduled pane; one stops an unattended run from merging, force-pushing, pushing to the default branch or posting to GitHub until you do), the `herdr`, `followup` and `herdr-workers` skills, and the `CLAUDE.md` lines that make sessions readable from a phone. |
 | `macos/`, `linux/` | Scheduling: launchd on macOS, systemd user timers on Linux. Both tested end to end. |
 
 ## How a day works
@@ -64,7 +65,7 @@ Each cost us hours or days before it became a line of code. The comments in `bin
 - A new machine or checkout stops on Claude's first-run screens (security notes, folder trust, the
   bypass-permissions warning). The runner logs `blocked at start` and saves the screen to
   `<job>.blocked-screen.txt`, or logs `no-transcript` when the pane looked idle but Claude never ran.
-  Run `claude --dangerously-skip-permissions` in the checkout once by hand.
+  `claude-trust <folder>` prevents all three; trusting a folder covers every folder under it.
 - Without `herdr integration install claude`, Herdr never learns the pane's session, so there is no
   transcript and no report (`no-transcript`).
 - A turn can end while a background task it started is still running. The runner reads the transcript and
@@ -79,8 +80,10 @@ Each cost us hours or days before it became a line of code. The comments in `bin
 
 - **macOS needs a reboot before 49 days of uptime.** Past that, closed TCP connections never expire, local
   ports run out, and the machine drops off the network. Schedule the reboot.
-- **Unattended runs skip permission prompts by default.** Decide what a job may do without you; use
-  `HERDR_RUN_SKILL_PERMISSION_MODE` and Claude Code's allow and deny lists to narrow it.
+- **Unattended runs skip permission prompts by default.** `claude/hooks/unattended-guard.py` refuses
+  merges, force-pushes, pushes to main or master and GitHub writes until you step in. It matches command
+  text, so it is a guard rail, not a sandbox: use `HERDR_RUN_SKILL_PERMISSION_MODE` and Claude Code's deny
+  lists for anything stronger.
 - **Logins in panes.** If scheduled panes say Claude is not logged in (a locked keychain over SSH or launchd),
   run `claude setup-token` and export the token from `~/.zshenv`, outside any repo. It expires after about a year.
 - **Collie is shell access to your machine from your phone.** Keep it on `tailscale serve`, never `funnel`,

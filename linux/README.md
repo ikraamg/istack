@@ -27,9 +27,9 @@ table. `herdr-followup` and `herdr-run-skill-audit` are macOS only (launchd); th
     systemctl --user enable --now herdr.service istack-job-daily-check.timer
     systemctl --user list-timers
 
-Then, once per scheduled checkout, run `claude --dangerously-skip-permissions` there by hand and get past the
-first-run screens: security notes (Enter), "trust this folder" (Yes), the bypass-permissions warning
-(Yes, I accept). A scheduled run cannot answer them.
+Then `claude-trust ~/src` (the folder holding your scheduled clones): it trusts it and everything under it
+and skips Claude's first-run screens (theme, security notes, trust, the bypass-permissions warning), which
+a scheduled run cannot answer.
 
 ## What each piece needs
 

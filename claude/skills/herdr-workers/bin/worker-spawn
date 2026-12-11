@@ -1,0 +1,36 @@
+#!/bin/zsh
+# worker-spawn [--fork] <team> <name> <brief-file>: starts one Claude worker in a tab named <team> of the caller's workspace.
+# --fork starts it as a copy of the lead's conversation: it knows the context, so the brief can be one line.
+set -eu
+claude_args=(--dangerously-skip-permissions)
+if [ "${1:-}" = --fork ]; then
+  shift
+  lead_session=$(herdr pane get "$HERDR_PANE_ID" | jq -r .result.pane.agent_session.value)
+  claude_args+=(--resume "$lead_session" --fork-session)
+fi
+team=$1 name=$2 brief=$3
+notes=${WORKER_NOTES_DIR:-${TMPDIR:-/tmp}/claude-workers}/$team
+mkdir -p "$notes"
+tab=$(cat "$notes/.tab" 2>/dev/null || true)
+if [ -z "$tab" ] || ! herdr tab list --workspace "$HERDR_WORKSPACE_ID" | jq -e --arg t "$tab" '.result.tabs[] | select(.tab_id==$t)' >/dev/null; then
+  created=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label "$team")
+  jq -r .result.tab.tab_id <<<"$created" > "$notes/.tab"
+  pane=$(jq -r .result.root_pane.pane_id <<<"$created")
+else
+  last=$(herdr pane list --workspace "$HERDR_WORKSPACE_ID" | jq -r --arg t "$tab" '[.result.panes[] | select(.tab_id==$t)] | last | .pane_id')
+  pane=$(herdr pane split "$last" --direction down --cwd "$PWD" --no-focus | jq -r .result.pane.pane_id)
+fi
+for i in $(seq 1 15); do
+  herdr agent start "$name" --kind claude --pane "$pane" --timeout 120000 -- "${claude_args[@]}" >/dev/null 2>&1 && break
+  sleep 2
+done
+footer="
+
+Worker rules: you are worker '$name' on team '$team', steered by the lead session in pane $HERDR_PANE_ID.
+- Write findings as you go to $notes/$name.md (append; one finding per section with the evidence: query, numbers, file:line).
+- When finished, append a last line exactly: STATUS: done
+- Read-only on production. Do not edit, commit or push in $PWD: it is the lead's checkout. If you need to try a code change, make your own git worktree in the scratchpad.
+- Do not open PRs, post messages, merge or deploy. The lead decides.
+- If blocked on something only the user can give, write 'STATUS: blocked - <why>' and stop."
+herdr agent prompt "$name" "$(cat "$brief")$footer" >/dev/null
+echo "$name started in $pane, notes: $notes/$name.md"

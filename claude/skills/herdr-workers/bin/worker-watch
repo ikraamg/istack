@@ -1,0 +1,26 @@
+#!/bin/zsh
+# worker-watch [--replay] <team>: one line per new finding heading, STATUS line, or agent state change. Run it under Monitor.
+replay=; [ "${1:-}" = --replay ] && { replay=1; shift; }
+team=$1 notes=${WORKER_NOTES_DIR:-${TMPDIR:-/tmp}/claude-workers}/$team
+typeset -A seen state
+if [ -z "$replay" ]; then  # a restarted watch reports only what is new
+  for f in $notes/*.md(N); do
+    grep -nE '^(#+ |STATUS:)' "$f" | while IFS= read -r l; do seen[${f:t:r}:${l#*:}]=1; done
+  done
+  herdr agent list 2>/dev/null | jq -r '.result.agents[] | select(.pane_id != env.HERDR_PANE_ID) | "\(.name // "-") \(.agent_status)"' | while read -r n s; do state[$n]=$s; done
+fi
+while true; do
+  for f in $notes/*.md(N); do
+    n=${f:t:r}
+    grep -nE '^(#+ |STATUS:)' "$f" 2>/dev/null | while IFS= read -r l; do
+      k="$n:${l#*:}"; [ -n "${seen[$k]:-}" ] && continue; seen[$k]=1; echo "$n | ${l#*:}"
+    done
+  done
+  herdr agent list 2>/dev/null | jq -r --arg t "$team" '.result.agents[] | select((.pane_id|startswith(env.HERDR_WORKSPACE_ID)) and .pane_id != env.HERDR_PANE_ID) | "\(.name // "-") \(.agent_status)"' | while read -r n s; do
+    [ "${state[$n]:-}" = "$s" ] && continue
+    [ "$s" = idle ] && [ ! -s "$notes/$n.md" ] && continue
+    state[$n]=$s
+    case $s in blocked|idle|done|unknown) echo "$n | agent $s";; esac
+  done
+  sleep 20
+done
